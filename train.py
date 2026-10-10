@@ -140,6 +140,9 @@ def main():
     parser.head = "Training C-ERCT"
     parser.add_argument('--config', type=str, default='configs/config.yaml', help='Path to configuration yaml')
     parser.add_argument('--quick-test', action='store_true', help='If set, runs a quick validation test on 1 fold, 2 epochs')
+    parser.add_argument('--epochs', type=int, default=None, help='Override number of training epochs')
+    parser.add_argument('--limit', type=int, default=None, help='Limit number of clips loaded per dataset (for faster testing)')
+    parser.add_argument('--folds', type=int, default=None, help='Override number of folds to run (e.g. 1)')
     args = parser.parse_args()
     
     # Load configuration
@@ -167,9 +170,15 @@ def main():
     
     fold_metrics = []
     
-    # If quick-test is set, we only run 1 fold and 2 epochs to verify the code
-    epochs = 2 if args.quick_test else cfg['training']['epochs']
-    folds_to_run = 1 if args.quick_test else num_folds
+    # Determine epochs, folds, and limit
+    if args.quick_test:
+        epochs = 2
+        folds_to_run = 1
+        limit = 10
+    else:
+        epochs = args.epochs if args.epochs is not None else cfg['training']['epochs']
+        folds_to_run = args.folds if args.folds is not None else num_folds
+        limit = args.limit
     
     for fold_idx in range(folds_to_run):
         train_subjects, val_subjects = splits[fold_idx]
@@ -178,7 +187,6 @@ def main():
         print(f"Val subjects ({len(val_subjects)}): {val_subjects}")
         
         # 2. Instantiate datasets
-        limit = 10 if args.quick_test else None
         print("Initializing Train Dataset...")
         train_dataset = MMASDDataset(
             zip_path_3d=zip_path_3d,
