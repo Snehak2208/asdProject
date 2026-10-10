@@ -1,0 +1,29 @@
+data:
+  zip_path: "C:/Users/samar/OneDrive/Desktop/asd project/ROMP_3D_Coordinates_71-joints.zip"
+  ados_path: "C:/Users/samar/OneDrive/Desktop/asd project/ADOS_rating.xlsx"
+  num_joints: 71
+  seq_len: 120  # Length to truncate/pad frame sequences
+  num_folds: 5  # For Leave-Subjects-Out cross validation
+
+model:
+  tcn:
+    latent_dim: 128
+    channels: [256, 128, 128]
+    kernel_size: 3
+    dropout: 0.1
+  transport:
+    epsilon: 0.1
+    num_iters: 50
+    tau_min: 5   # Min causal lag t2 - t1 (in frames)
+    tau_max: 60  # Max causal lag t2 - t1 (in frames)
+    null_cost: 0.5 # Dustbin threshold cost
+
+training:
+  lr: 0.0005
+  batch_size: 16
+  epochs: 40
+  huber_delta: 1.0
+  cf_weight: 0.1
+  corr_weight: 1.0
+  device: "cuda"  # Will fallback to cpu if cuda not available
+  save_dir: "C:/Users/samar/OneDrive/Desktop/asd project/checkpoints"

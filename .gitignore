@@ -1,0 +1,31 @@
+# Large dataset archives and models
+*.zip
+*.h5
+*.pt
+checkpoints/
+
+# Raw unpacked activity directories (if large)
+arm_swing_as/
+body_swing_bs/
+chest_expansion_ce/
+drumming_dr/
+frog_pose_fg/
+maracas_forward_shaking_mfs/
+maracas_shaking_ms/
+sing_and_clap_sac/
+squat_sq/
+tree_pose_tr/
+twist_pose_tw/
+
+# Environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+*.tmp
+train_output*.txt
+
+# OS metadata
+.DS_Store
+Thumbs.db
