@@ -1,6 +1,10 @@
 data:
-  zip_path: "C:/Users/samar/OneDrive/Desktop/asd project/ROMP_3D_Coordinates_71-joints.zip"
+  zip_path_3d: "C:/Users/samar/OneDrive/Desktop/asd project/ROMP_3D_Coordinates_71-joints.zip"
+  zip_path_2d: "C:/Users/samar/Downloads/ROMP_2D_Coordinates.zip"
+  flow_csv_path: "C:/Users/samar/Downloads/optical_flow_features.csv"
   ados_path: "C:/Users/samar/OneDrive/Desktop/asd project/ADOS_rating.xlsx"
+  target_column: "comparison_score"  # "comparison_score" (1-10) or "overall_total" (0-52)
+  multimodal: true  # Combines 3D Pose (852-d) + 2D Pose (96-d) + Optical Flow (2-d) = 950-d
   num_joints: 71
   seq_len: 120  # Length to truncate/pad frame sequences
   num_folds: 5  # For Leave-Subjects-Out cross validation

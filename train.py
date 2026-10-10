@@ -83,27 +83,57 @@ def evaluate(model, dataloader, device):
     model.eval()
     all_preds = []
     all_targets = []
+    all_subjects = []
     
     with torch.no_grad():
         for batch in dataloader:
             child_feats = batch['child_features'].to(device)
             therapist_feats = batch['therapist_features'].to(device)
             ados_targets = batch['ados_score'].to(device)
+            subject_ids = batch['subject_id']
             
             # Predict ADOS-2
             pred_ados, _, _ = model(child_feats, therapist_feats)
             
-            all_preds.extend(pred_ados.cpu().numpy())
-            all_targets.extend(ados_targets.cpu().numpy())
+            all_preds.extend(pred_ados.cpu().numpy().tolist())
+            all_targets.extend(ados_targets.cpu().numpy().tolist())
+            all_subjects.extend(subject_ids)
             
     all_preds = np.array(all_preds)
     all_targets = np.array(all_targets)
     
-    mse = np.mean((all_preds - all_targets) ** 2)
-    mae = np.mean(np.abs(all_preds - all_targets))
-    r_corr = compute_pearson_correlation(all_preds, all_targets)
+    # Clip-level metrics
+    clip_mse = float(np.mean((all_preds - all_targets) ** 2))
+    clip_mae = float(np.mean(np.abs(all_preds - all_targets)))
+    clip_r = compute_pearson_correlation(all_preds, all_targets)
     
-    return mse, mae, r_corr, all_preds, all_targets
+    # Subject-level metrics (average clip predictions per subject)
+    subj_preds_dict = {}
+    subj_targets_dict = {}
+    for pred, target, subj in zip(all_preds, all_targets, all_subjects):
+        if subj not in subj_preds_dict:
+            subj_preds_dict[subj] = []
+            subj_targets_dict[subj] = []
+        subj_preds_dict[subj].append(pred)
+        subj_targets_dict[subj].append(target)
+        
+    subj_preds = np.array([np.mean(v) for v in subj_preds_dict.values()])
+    subj_targets = np.array([np.mean(v) for v in subj_targets_dict.values()])
+    
+    subj_mse = float(np.mean((subj_preds - subj_targets) ** 2))
+    subj_mae = float(np.mean(np.abs(subj_preds - subj_targets)))
+    subj_r = compute_pearson_correlation(subj_preds, subj_targets)
+    
+    metrics = {
+        'clip_mse': clip_mse,
+        'clip_mae': clip_mae,
+        'clip_corr': clip_r,
+        'subj_mse': subj_mse,
+        'subj_mae': subj_mae,
+        'subj_corr': subj_r
+    }
+    
+    return metrics, all_preds, all_targets
 
 def main():
     parser = argparse.ArgumentParser(description="Train C-ERCT on MMASD")
@@ -115,19 +145,24 @@ def main():
     # Load configuration
     cfg = load_config(args.config)
     
-    zip_path = cfg['data']['zip_path']
+    zip_path_3d = cfg['data'].get('zip_path_3d', cfg['data'].get('zip_path'))
+    zip_path_2d = cfg['data'].get('zip_path_2d')
+    flow_csv_path = cfg['data'].get('flow_csv_path')
     ados_path = cfg['data']['ados_path']
+    target_column = cfg['data'].get('target_column', 'comparison_score')
+    multimodal = cfg['data'].get('multimodal', True)
     seq_len = cfg['data']['seq_len']
     num_folds = cfg['data']['num_folds']
     
     device = torch.device(cfg['training']['device'] if torch.cuda.is_available() and cfg['training']['device'] == 'cuda' else 'cpu')
     print(f"Using device: {device}")
+    print(f"Target Scale: {target_column} | Multimodal: {multimodal}")
     
     # Create checkpoints directory
     os.makedirs(cfg['training']['save_dir'], exist_ok=True)
     
     # 1. Obtain Leave-Subjects-Out splits
-    splits = get_lso_cross_val_splits(zip_path, ados_path, seq_len=seq_len, num_folds=num_folds)
+    splits = get_lso_cross_val_splits(zip_path_3d=zip_path_3d, ados_path=ados_path, seq_len=seq_len, num_folds=num_folds)
     print(f"Total Leave-Subjects-Out folds constructed: {len(splits)}")
     
     fold_metrics = []
@@ -145,17 +180,41 @@ def main():
         # 2. Instantiate datasets
         limit = 10 if args.quick_test else None
         print("Initializing Train Dataset...")
-        train_dataset = MMASDDataset(zip_path, ados_path, seq_len=seq_len, target_subjects=train_subjects, mode='train', limit=limit)
+        train_dataset = MMASDDataset(
+            zip_path_3d=zip_path_3d,
+            zip_path_2d=zip_path_2d,
+            flow_csv_path=flow_csv_path,
+            ados_path=ados_path,
+            target_column=target_column,
+            multimodal=multimodal,
+            seq_len=seq_len,
+            target_subjects=train_subjects,
+            mode='train',
+            limit=limit
+        )
         print("Initializing Val Dataset...")
-        val_dataset = MMASDDataset(zip_path, ados_path, seq_len=seq_len, target_subjects=val_subjects, mode='val', limit=limit)
+        val_dataset = MMASDDataset(
+            zip_path_3d=zip_path_3d,
+            zip_path_2d=zip_path_2d,
+            flow_csv_path=flow_csv_path,
+            ados_path=ados_path,
+            target_column=target_column,
+            multimodal=multimodal,
+            seq_len=seq_len,
+            target_subjects=val_subjects,
+            mode='val',
+            limit=limit
+        )
         
         batch_size = 4 if args.quick_test else cfg['training']['batch_size']
         train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, drop_last=True)
         val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, drop_last=False)
         
         # 3. Instantiate model
-        # Input features is J * 12 (71 joints * 12 features)
-        in_features = cfg['data']['num_joints'] * 12
+        # Infer in_features dynamically from dataset item
+        in_features = train_dataset[0]['child_features'].shape[-1]
+        print(f"Detected input feature dimensions per frame: {in_features}")
+        
         model = CERCTNet(
             in_features=in_features,
             latent_dim=cfg['model']['tcn']['latent_dim'],
@@ -178,27 +237,24 @@ def main():
             corr_weight=cfg['training'].get('corr_weight', 1.0)
         )
         
-        best_val_mse = float('inf')
+        best_val_subj_r = -float('inf')
         best_metrics = {}
         
         # 5. Training loop
         for epoch in range(epochs):
             train_loss, reg_l, cf_l, corr_l = train_one_epoch(model, train_loader, optimizer, criterion, device)
             scheduler.step()
-            val_mse, val_mae, val_corr, _, _ = evaluate(model, val_loader, device)
+            val_metrics, _, _ = evaluate(model, val_loader, device)
             
             print(f"Epoch {epoch+1:02d}/{epochs:02d} | "
                   f"Train Loss: {train_loss:.4f} (Reg: {reg_l:.4f}, CF: {cf_l:.4f}, Corr: {corr_l:.4f}) | "
-                  f"Val MSE: {val_mse:.4f} | Val MAE: {val_mae:.4f} | Val Corr: {val_corr:.4f}")
+                  f"Clip MAE: {val_metrics['clip_mae']:.4f}, Corr: {val_metrics['clip_corr']:.4f} | "
+                  f"Subject MAE: {val_metrics['subj_mae']:.4f}, Corr: {val_metrics['subj_corr']:.4f}")
             
-            # Save checkpoint if it improves validation MSE
-            if val_mse < best_val_mse:
-                best_val_mse = val_mse
-                best_metrics = {
-                    'val_mse': val_mse,
-                    'val_mae': val_mae,
-                    'val_corr': val_corr
-                }
+            # Track best model by Subject-Level Pearson Correlation (primary benchmark)
+            if val_metrics['subj_corr'] > best_val_subj_r:
+                best_val_subj_r = val_metrics['subj_corr']
+                best_metrics = val_metrics
                 checkpoint_path = os.path.join(
                     cfg['training']['save_dir'], 
                     f"cerct_net_fold{fold_idx + 1}_best.pt"
@@ -208,23 +264,24 @@ def main():
                     'epoch': epoch,
                     'model_state_dict': model.state_dict(),
                     'optimizer_state_dict': optimizer.state_dict(),
-                    'val_mse': val_mse,
-                    'val_mae': val_mae,
-                    'val_corr': val_corr
+                    'metrics': best_metrics
                 }, checkpoint_path)
                 
-        print(f"Fold {fold_idx + 1} Best Val MSE: {best_metrics['val_mse']:.4f} | MAE: {best_metrics['val_mae']:.4f} | Corr: {best_metrics['val_corr']:.4f}")
+        print(f"Fold {fold_idx + 1} Best Subject Corr: {best_metrics['subj_corr']:.4f} | Subject MAE: {best_metrics['subj_mae']:.4f}")
         fold_metrics.append(best_metrics)
         
     # Print final cross-validation results
     print("\n==================== Final Cross-Validation Summary ====================")
-    mses = [m['val_mse'] for m in fold_metrics]
-    maes = [m['val_mae'] for m in fold_metrics]
-    corrs = [m['val_corr'] for m in fold_metrics]
+    clip_maes = [m['clip_mae'] for m in fold_metrics]
+    clip_corrs = [m['clip_corr'] for m in fold_metrics]
+    subj_maes = [m['subj_mae'] for m in fold_metrics]
+    subj_corrs = [m['subj_corr'] for m in fold_metrics]
     
-    print(f"Mean MSE: {np.mean(mses):.4f} +/- {np.std(mses):.4f}")
-    print(f"Mean MAE: {np.mean(maes):.4f} +/- {np.std(maes):.4f}")
-    print(f"Mean Pearson Correlation: {np.mean(corrs):.4f} +/- {np.std(corrs):.4f}")
+    print(f"Clip-Level Mean MAE: {np.mean(clip_maes):.4f} +/- {np.std(clip_maes):.4f}")
+    print(f"Clip-Level Mean Pearson Correlation (r): {np.mean(clip_corrs):.4f} +/- {np.std(clip_corrs):.4f}")
+    print(f"Subject-Level Mean MAE: {np.mean(subj_maes):.4f} +/- {np.std(subj_maes):.4f}")
+    print(f"Subject-Level Mean Pearson Correlation (r): {np.mean(subj_corrs):.4f} +/- {np.std(subj_corrs):.4f}")
 
 if __name__ == '__main__':
     main()
+
