@@ -46,8 +46,8 @@ class CERCTNet(nn.Module):
             nn.GELU(),
             nn.Linear(16, 1)
         )
-        # Initialize bias to empirical dataset median (~15.0) to accelerate convergence
-        nn.init.constant_(self.regression_head[-1].bias, 15.0)
+        # Initialize bias to empirical dataset median (~6.0 for Comparison Score 1-10) to accelerate convergence
+        nn.init.constant_(self.regression_head[-1].bias, 6.0)
         
     def _extract_markers(self, P_AB, P_BA, C_base):
         """

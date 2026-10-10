@@ -11,30 +11,33 @@ class CounterfactualLoss(nn.Module):
         super(CounterfactualLoss, self).__init__()
         self.margin = margin
 
-    def forward(self, P_true, P_cf_cross, P_cf_shift):
+    def forward(self, P_true, P_cf_cross, P_cf_shift, P_cf_rev=None):
         """
-        P_true: (B, T+1, T+1) - Transport plan of matched child-therapist tracks
+        P_true: (B, T+1, T+1) - Transport plan of matched child-therapist tracks (A -> B)
         P_cf_cross: (B, T+1, T+1) - Transport plan of cross-session pairs
         P_cf_shift: (B, T+1, T+1) - Transport plan of time-shifted pairs
+        P_cf_rev: (B, T+1, T+1) - Optional role-reversed transport plan (B -> A)
         """
         T = P_true.shape[1] - 1
         
         # 1. Total matched mass (non-dustbin entries)
-        # Sum of P_ij for i <= T, j <= T
         mass_true = P_true[:, :T, :T].sum(dim=(1, 2)) # (B,)
         mass_cf_cross = P_cf_cross[:, :T, :T].sum(dim=(1, 2)) # (B,)
         mass_cf_shift = P_cf_shift[:, :T, :T].sum(dim=(1, 2)) # (B,)
         
         # 2. Loss computation
-        # We want mass_true to be close to 1.0 (high alignment)
+        # Genuine imitation should exhibit high alignment mass
         loss_true = torch.mean((1.0 - mass_true) ** 2)
         
-        # We want mass_cf to be close to 0.0 (low alignment, decoupling to dustbin)
-        loss_cf_cross = torch.mean(mass_cf_cross ** 2)
-        loss_cf_shift = torch.mean(mass_cf_shift ** 2)
+        # Spurious alignment (cross-session and time-shifted) should decouple to dustbin
+        loss_cf = 0.5 * (torch.mean(mass_cf_cross ** 2) + torch.mean(mass_cf_shift ** 2))
         
-        total_loss = loss_true + 0.5 * (loss_cf_cross + loss_cf_shift)
-        return total_loss
+        # If role-reversed plan is provided, ensure asymmetric causal dominance (therapist leads child)
+        if P_cf_rev is not None:
+            mass_cf_rev = P_cf_rev[:, :T, :T].sum(dim=(1, 2))
+            loss_cf += 0.5 * torch.mean(torch.clamp(mass_cf_rev - mass_true + self.margin, min=0.0) ** 2)
+            
+        return loss_true + loss_cf
 
 def pearson_correlation_loss(pred, target, eps=1e-8):
     """
@@ -68,12 +71,12 @@ class CERCTLoss(nn.Module):
         self.cf_weight = cf_weight
         self.corr_weight = corr_weight
 
-    def forward(self, pred_ados, target_ados, P_true, P_cf_cross, P_cf_shift):
+    def forward(self, pred_ados, target_ados, P_true, P_cf_cross, P_cf_shift, P_cf_rev=None):
         # 1. Huber Loss for ADOS regression
         reg_loss = self.huber_loss(pred_ados, target_ados)
         
-        # 2. Counterfactual Loss for OT alignment
-        cf_val = self.cf_loss(P_true, P_cf_cross, P_cf_shift)
+        # 2. Counterfactual Loss for OT alignment (cross-session, time-shifted, role-reversed)
+        cf_val = self.cf_loss(P_true, P_cf_cross, P_cf_shift, P_cf_rev=P_cf_rev)
         
         # 3. Pearson Correlation Loss
         if pred_ados.size(0) > 1 and torch.var(target_ados) > 1e-4:

@@ -59,9 +59,9 @@ def train_one_epoch(model, dataloader, optimizer, criterion, device):
         Z_child_shift = torch.roll(Z_child, shifts=30, dims=1)
         P_AB_shift, _, _ = model.ot_A_to_B(Z_therapist, Z_child_shift)
         
-        # 3. Compute Loss
+        # 3. Compute Loss (includes cross-session, time-shifted, and role-reversed counterfactuals)
         loss, reg_loss, cf_loss, corr_loss = criterion(
-            pred_ados, ados_targets, P_AB, P_AB_cross, P_AB_shift
+            pred_ados, ados_targets, P_AB, P_AB_cross, P_AB_shift, P_cf_rev=P_BA
         )
         
         # 4. Backward Pass & Optimization
